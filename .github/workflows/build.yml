@@ -21,10 +21,20 @@ jobs:
           distribution: 'microsoft'
       - name: make gradle wrapper executable
         run: chmod +x ./gradlew
-      - name: build
-        run: ./gradlew build
+      # -PacceptEula=true: владелец репозитория принял EULA Minecraft (https://aka.ms/MinecraftEULA),
+      # без этого серверные игровые тесты не запускаются.
+      - name: build and run game tests
+        run: ./gradlew build -PacceptEula=true
+      - name: store reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reports
+          path: |
+            build/reports/
+            run/
       - name: capture build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: Artifacts
-          path: build/libs/
+          name: night-show-jar
+          path: build/libs/*.jar

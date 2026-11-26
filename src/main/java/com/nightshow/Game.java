@@ -56,6 +56,10 @@ public final class Game {
 		return phase;
 	}
 
+	public static int nightmareCount() {
+		return nightmares.size();
+	}
+
 	public static Dream dream() {
 		return dream;
 	}

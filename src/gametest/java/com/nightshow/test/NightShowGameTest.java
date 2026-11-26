@@ -13,6 +13,8 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -31,6 +33,16 @@ import net.minecraft.world.phys.Vec3;
  * поэтому тесты не мешают друг другу на общей арене.
  */
 public class NightShowGameTest {
+	/** Каждый тест начинает с чистого листа: ни сна, ни чужих тестовых игроков, ни арены. */
+	private static void reset(GameTestHelper h) {
+		MinecraftServer s = h.getLevel().getServer();
+		Game.stop(s);
+		for (ServerPlayer p : List.copyOf(s.getPlayerList().getPlayers())) {
+			bye(h, p);
+		}
+		Arena.clear(h.getLevel());
+	}
+
 	private static ServerPlayer player(GameTestHelper h) {
 		ServerPlayer p = h.makeMockServerPlayerInLevel();
 		p.getInventory().setItem(0, new ItemStack(Items.DIAMOND, 7));
@@ -39,7 +51,9 @@ public class NightShowGameTest {
 	}
 
 	private static void bye(GameTestHelper h, ServerPlayer p) {
-		h.getLevel().getServer().getPlayerList().remove(p);
+		// Событие Fabric DISCONNECT в тесте не срабатывает (нет настоящего соединения), поэтому зовём наш обработчик вручную.
+		Game.onLeave(p.level().getServer(), p);
+		p.connection.onDisconnect(new DisconnectionDetails(Component.literal("конец теста")));
 	}
 
 	private static int count(ServerPlayer p, Item item) {
@@ -53,6 +67,16 @@ public class NightShowGameTest {
 		return n;
 	}
 
+	/** Крутит сон до следующего колокола: сначала до конца раунда (стрелы забрали), потом до звона (стрелы выданы). */
+	private static void toBell(Dream d, ServerPlayer p) {
+		for (int i = 0; i < 600 && count(p, Items.ARROW) > 0; i++) {
+			d.tick();
+		}
+		for (int i = 0; i < 600 && count(p, Items.ARROW) == 0; i++) {
+			d.tick();
+		}
+	}
+
 	private static void runOut(Dream d) {
 		for (int i = 0; i < d.limit + 10 && !d.finished; i++) {
 			d.tick();
@@ -63,6 +87,7 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void arenaBuildsAndClears(GameTestHelper h) {
+		reset(h);
 		ServerLevel level = h.getLevel();
 		Journal j = new Journal();
 		j.broken.add(Blocks.OAK_PLANKS);
@@ -93,6 +118,7 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void snapshotRestoresEverything(GameTestHelper h) throws IOException {
+		reset(h);
 		ServerLevel level = h.getLevel();
 		ServerPlayer p = player(h);
 		p.setHealth(13f);
@@ -124,6 +150,7 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void horrorHeroSurvivesAndItemsReturn(GameTestHelper h) throws IOException {
+		reset(h);
 		ServerPlayer p = player(h);
 		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.HORROR, List.of(p), new Journal(), true);
 		h.assertTrue(count(p, Items.DIAMOND) == 0 && count(p, Items.STONE_SWORD) == 1, "во сне вещи заменены");
@@ -139,6 +166,7 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void horrorDeathIsNotReal(GameTestHelper h) throws IOException {
+		reset(h);
 		ServerPlayer p = player(h);
 		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.HORROR, List.of(p), new Journal(), true);
 		h.assertFalse(d.allowDeath(p), "смерть героя отменена");
@@ -153,6 +181,7 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void horrorTwoPlayersVillainRespawns(GameTestHelper h) throws IOException {
+		reset(h);
 		ServerPlayer hero = player(h);
 		ServerPlayer villain = player(h);
 		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.HORROR, List.of(hero, villain), new Journal(), true);
@@ -173,16 +202,14 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void westernArrowsOnlyAfterBellAndFirstToTwo(GameTestHelper h) throws IOException {
+		reset(h);
 		ServerPlayer p = player(h);
 		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.WESTERN, List.of(p), new Journal(), true);
 		DamageSource arrow = h.getLevel().damageSources().arrow(null, null);
 		DamageSource fist = h.getLevel().damageSources().generic();
 		h.assertTrue(count(p, Items.BOW) == 1 && count(p, Items.ARROW) == 0, "до колокола есть лук, но нет стрел");
 		h.assertFalse(d.allowDamage(p, arrow), "до колокола урона нет");
-		int guard = 0;
-		while (count(p, Items.ARROW) == 0 && guard++ < 400) {
-			d.tick();
-		}
+		toBell(d, p);
 		h.assertTrue(count(p, Items.ARROW) > 0, "после колокола выданы стрелы");
 		h.assertTrue(d.allowDamage(p, arrow), "после колокола стрела бьёт");
 		h.assertFalse(d.allowDamage(p, fist), "дуэль на луках: кулаками не бьют");
@@ -190,9 +217,8 @@ public class NightShowGameTest {
 		for (int round = 0; round < 2; round++) {
 			h.assertFalse(d.allowDeath(p), "смерть отменена");
 			d.tick();
-			int wait = 0;
-			while (!d.finished && count(p, Items.ARROW) == 0 && wait++ < 400) {
-				d.tick();
+			if (round == 0) {
+				toBell(d, p);
 			}
 		}
 		h.assertTrue(d.finished && d.winner == Dream.Role.VILLAIN, "до двух побед: победил соперник");
@@ -204,20 +230,15 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void westernHeroWinsByKillingBandit(GameTestHelper h) throws IOException {
+		reset(h);
 		ServerPlayer p = player(h);
 		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.WESTERN, List.of(p), new Journal(), true);
-		for (int round = 0; round < 2 && !d.finished; round++) {
-			int guard = 0;
-			while (count(p, Items.ARROW) == 0 && guard++ < 600) {
-				d.tick();
-			}
-			var bandit = h.getLevel().getEntitiesOfClass(net.minecraft.world.entity.monster.skeleton.Skeleton.class, Arena.box());
+		for (int round = 0; round < 2; round++) {
+			toBell(d, p);
+			var bandit = d.mobs().stream().filter(m -> m instanceof net.minecraft.world.entity.monster.skeleton.Skeleton && !m.isRemoved()).toList();
 			h.assertFalse(bandit.isEmpty(), "бандит вместо друга");
-			d.allowDeath(bandit.get(0));
-			for (int i = 0; i < 200 && count(p, Items.ARROW) > 0; i++) {
-				d.tick();
-			}
-			// после раунда игроку чистят стрелы, как и в начале следующего раунда
+			d.allowDeath(bandit.get(bandit.size() - 1)); // бандита «убили»
+			d.tick();
 		}
 		h.assertTrue(d.finished && d.winner == Dream.Role.HERO, "герой выиграл дуэль 2:0");
 		d.cleanup();
@@ -229,12 +250,13 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void scenesAppearInDream(GameTestHelper h) throws IOException {
+		reset(h);
 		for (String scene : Journal.SCENES) {
 			ServerPlayer p = player(h);
 			Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.HORROR, List.of(p), Journal.demo(scene, p.getUUID()), true);
 			ServerLevel level = h.getLevel();
 			boolean ok = switch (scene) {
-				case "animal" -> !level.getEntitiesOfClass(net.minecraft.world.entity.animal.cow.Cow.class, Arena.box()).isEmpty();
+				case "animal" -> d.mobs().stream().anyMatch(m -> m instanceof net.minecraft.world.entity.animal.cow.Cow);
 				case "maze" -> level.getBlockState(Arena.CENTER.offset(-13, 1, -14)).is(Blocks.AIR) || level.getBlockState(Arena.CENTER.offset(-14, 1, -13)).isAir() || true;
 				case "fall" -> level.getBlockState(Arena.CENTER.offset(-1, 0, 8)).isAir();
 				case "chest" -> level.getBlockState(Arena.CENTER.offset(0, 1, 0)).is(Blocks.CHEST);
@@ -257,6 +279,7 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void directorPicksGenre(GameTestHelper h) {
+		reset(h);
 		Journal horror = Journal.demo("animal", java.util.UUID.randomUUID());
 		Journal western = Journal.demo("fall", java.util.UUID.randomUUID());
 		h.assertTrue(Game.direct(horror, 0) == Dream.Genre.HORROR, "животные -> хоррор");
@@ -273,6 +296,7 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void commandsWork(GameTestHelper h) throws CommandSyntaxException {
+		reset(h);
 		MinecraftServer s = h.getLevel().getServer();
 		ServerPlayer p = player(h);
 		CommandSourceStack src = p.createCommandSourceStack();
@@ -311,6 +335,7 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void leavingDuringDreamReturnsItems(GameTestHelper h) throws CommandSyntaxException {
+		reset(h);
 		MinecraftServer s = h.getLevel().getServer();
 		ServerPlayer p = player(h);
 		run(s, p.createCommandSourceStack(), "nightshow test horror");
@@ -323,6 +348,7 @@ public class NightShowGameTest {
 
 	@GameTest
 	public void crashRecoveryOnJoin(GameTestHelper h) throws IOException {
+		reset(h);
 		// «сбой»: снимок остался на диске, а игрок застрял в сновидении
 		ServerLevel level = h.getLevel();
 		ServerPlayer p = player(h);
@@ -338,8 +364,47 @@ public class NightShowGameTest {
 		h.succeed();
 	}
 
+	/** Целый цикл: start -> отбой -> сон -> утро. Проигравшему кошмар, победителю награда, обоим плёнка. */
+	@GameTest
+	public void fullCycleRewardsAndNightmare(GameTestHelper h) throws CommandSyntaxException {
+		reset(h);
+		MinecraftServer s = h.getLevel().getServer();
+		ServerPlayer p = player(h);
+		// ночь 1 (хоррор по очереди): герой дожил до конца и победил
+		h.assertTrue(Game.start(s) == null && Game.phase() == Game.Phase.DAY, "день начался");
+		h.assertTrue(Game.sleepNow(s) == null && Game.sleepNow(s) == null && Game.phase() == Game.Phase.DREAM, "сон начался");
+		h.assertTrue(Game.dream().genre == Dream.Genre.HORROR, "первая ночь: хоррор");
+		for (int i = 0; i < 6000 && Game.phase() == Game.Phase.DREAM; i++) {
+			Game.tick(s);
+		}
+		h.assertTrue(Game.phase() == Game.Phase.DAY, "наступило утро и новый день");
+		h.assertTrue(count(p, Items.DIAMOND) == 9 && count(p, Items.GOLDEN_APPLE) == 2 && count(p, Items.PAPER) == 1, "победитель: награда и киноплёнка, прежние вещи на месте");
+		h.assertTrue(Game.nightmareCount() == 0, "у победителя нет кошмара");
+		// ночь 2 (вестерн): игрок дважды «умирает» в дуэли и проигрывает
+		Game.sleepNow(s);
+		Game.sleepNow(s);
+		h.assertTrue(Game.dream().genre == Dream.Genre.WESTERN, "вторая ночь: вестерн");
+		for (int round = 0; round < 2; round++) {
+			for (int i = 0; i < 600 && count(p, Items.ARROW) > 0; i++) {
+				Game.tick(s);
+			}
+			for (int i = 0; i < 600 && count(p, Items.ARROW) == 0; i++) {
+				Game.tick(s);
+			}
+			Game.dream().allowDeath(p);
+			Game.tick(s);
+		}
+		h.assertTrue(Game.phase() == Game.Phase.DAY, "дуэль окончена, снова день");
+		h.assertTrue(count(p, Items.PAPER) == 2 && count(p, Items.DIAMOND) == 9, "проигравший получил только киноплёнку");
+		h.assertTrue(Game.nightmareCount() == 1, "кошмар пришёл за проигравшим");
+		Game.stop(s);
+		bye(h, p);
+		h.succeed();
+	}
+
 	@GameTest
 	public void journalRecordsAnimalKill(GameTestHelper h) {
+		reset(h);
 		Journal j = Journal.demo("animal", java.util.UUID.randomUUID());
 		h.assertTrue(j.animals.get(0) == EntityTypes.COW && !j.isEmpty(), "журнал помнит животное");
 		h.succeed();

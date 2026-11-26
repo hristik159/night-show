@@ -152,6 +152,9 @@ public final class Arena {
 		}
 		for (int i = 0; i < 8; i++) {
 			int hx = rnd.nextInt(21) - 10, hz = rnd.nextInt(25) - 12; // hx в -10..10: далеко от точек появления на ±14
+			if (Math.abs(hx) <= 4 && Math.abs(hz) <= 4) {
+				continue; // центр (мост, сундук, великан) не трогаем
+			}
 			int size = 2 + rnd.nextInt(2);
 			for (int x = 0; x < size; x++) {
 				for (int z = 0; z < size; z++) {

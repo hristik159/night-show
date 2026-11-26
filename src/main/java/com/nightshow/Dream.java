@@ -240,6 +240,11 @@ public final class Dream {
 		return phase == Phase.FIGHT && source.is(DamageTypeTags.IS_PROJECTILE);
 	}
 
+	/** Все мобы этого сна (для тестов: в тот же тик их ещё не видно через поиск по миру). */
+	public List<Mob> mobs() {
+		return List.copyOf(mobs);
+	}
+
 	public boolean has(ServerPlayer p) {
 		return players.contains(p);
 	}
