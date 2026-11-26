@@ -429,7 +429,7 @@ public class NightShowGameTest {
 	}
 
 	@GameTest
-	public void fourthNightIsFinale(GameTestHelper h) {
+	public void sixthNightIsFinale(GameTestHelper h) {
 		reset(h);
 		MinecraftServer s = h.getLevel().getServer();
 		ServerPlayer p = player(h);
@@ -443,7 +443,7 @@ public class NightShowGameTest {
 		}
 		Game.sleepNow(s);
 		Game.sleepNow(s);
-		h.assertTrue(Game.dream().genre == Dream.Genre.FINALE, "четвёртый сон — финал");
+		h.assertTrue(Game.dream().genre == Dream.Genre.FINALE, "шестой сон — финал");
 		var boss = Game.dream().mobs().stream().filter(m -> m instanceof net.minecraft.world.entity.monster.Enderman).findFirst().get();
 		Game.dream().allowDeath(boss);
 		Game.tick(s);

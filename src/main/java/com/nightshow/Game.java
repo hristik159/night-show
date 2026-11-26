@@ -41,7 +41,7 @@ public final class Game {
 
 	public static final int DAY_TICKS = 5 * 60 * 20;
 	/** После стольких ночей следующий сон — финал. */
-	public static final int FINAL_NIGHT = 3;
+	public static final int FINAL_NIGHT = 5;
 	public static final int BED_TICKS = 60 * 20;
 
 	private static Phase phase = Phase.OFF;
