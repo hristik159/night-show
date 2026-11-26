@@ -1,0 +1,465 @@
+package com.nightshow;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.clock.ClockTimeMarker;
+import net.minecraft.world.clock.ClockTimeMarkers;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Один сон на арене. players[0] — герой, players[1] (если есть) — злодей.
+ * Если игрок один, роль второго играет моб.
+ * Смерть во сне не настоящая: игрока лечим и засчитываем поражение.
+ */
+public final class Dream {
+	public enum Genre {
+		HORROR("Хоррор"), WESTERN("Вестерн");
+
+		public final String ru;
+
+		Genre(String ru) {
+			this.ru = ru;
+		}
+	}
+
+	public enum Role {
+		HERO("герой"), VILLAIN("злодей");
+
+		public final String ru;
+
+		Role(String ru) {
+			this.ru = ru;
+		}
+	}
+
+	static final String TAG = "nightshow";
+	static final int HORROR_TICKS = 4200; // 3,5 минуты
+	static final int WESTERN_TICKS = 4800; // 4 минуты
+	static final int WINS_NEEDED = 2;
+
+	public final Genre genre;
+	public final List<ServerPlayer> players;
+	public final boolean test;
+	public boolean finished;
+	public Role winner; // null = ничья
+	public int tick;
+	public final int limit;
+
+	private final MinecraftServer server;
+	private final ServerLevel level;
+	private final Journal journal;
+	private final List<Mob> mobs = new ArrayList<>();
+	private final Set<ServerPlayer> deaths = new HashSet<>();
+	private Mob foe; // соперник вместо второго игрока
+	private int foeRespawn = -1;
+	// вестерн
+	private enum Phase { COUNTDOWN, FIGHT, PAUSE }
+	private Phase phase = Phase.COUNTDOWN;
+	private int phaseTick, bellAt, round = 1, heroWins, villainWins;
+
+	private Dream(MinecraftServer server, Genre genre, List<ServerPlayer> players, Journal journal, boolean test) {
+		this.server = server;
+		this.level = server.overworld();
+		this.genre = genre;
+		this.players = List.copyOf(players);
+		this.journal = journal;
+		this.test = test;
+		this.limit = genre == Genre.HORROR ? HORROR_TICKS : WESTERN_TICKS;
+	}
+
+	/**
+	 * Начинает сон. Сначала сохраняет всех игроков на диск; если не вышло, никого не трогает.
+	 * @param players первый — герой, второй (необязательно) — злодей
+	 */
+	public static Dream start(MinecraftServer server, Genre genre, List<ServerPlayer> players, Journal journal, boolean test) throws IOException {
+		try {
+			for (ServerPlayer p : players) {
+				Snapshot.save(p);
+			}
+		} catch (IOException e) {
+			for (ServerPlayer p : players) {
+				Snapshot.restore(p); // игроков ещё не трогали, это просто чистит уже записанные файлы
+			}
+			throw e;
+		}
+		Dream d = new Dream(server, genre, players, journal, test);
+		d.setup();
+		return d;
+	}
+
+	private void setup() {
+		time(genre == Genre.HORROR ? ClockTimeMarkers.MIDNIGHT : ClockTimeMarkers.NOON);
+		Arena.build(level, journal, genre == Genre.WESTERN);
+		for (int i = 0; i < players.size(); i++) {
+			prepare(players.get(i), i == 0 ? Role.HERO : Role.VILLAIN);
+		}
+		if (players.size() == 1) {
+			spawnFoe();
+		}
+		if (!journal.animals.isEmpty()) {
+			spawnGiant();
+		}
+		if (genre == Genre.WESTERN) {
+			bellAt = 60 + level.getRandom().nextInt(80);
+			say("Вестерн. Дуэль на луках до двух побед. Стрелы выдадут после колокола!");
+		} else {
+			say("Хоррор. Герой почти ничего не видит и должен продержаться " + limit / 1200.0 + " мин.");
+		}
+	}
+
+	private void time(ResourceKey<ClockTimeMarker> marker) {
+		level.dimensionType().defaultClock().ifPresent(c -> server.clockManager().moveToTimeMarker(c, marker));
+	}
+
+	public Role roleOf(ServerPlayer p) {
+		return players.get(0) == p ? Role.HERO : Role.VILLAIN;
+	}
+
+	private Vec3 spawnOf(Role r) {
+		return r == Role.HERO ? Arena.spawnA() : Arena.spawnB();
+	}
+
+	private void prepare(ServerPlayer p, Role role) {
+		p.stopSleepInBed(false, false);
+		p.removeAllEffects();
+		p.getInventory().clearContent();
+		p.setGameMode(GameType.ADVENTURE);
+		p.setHealth(p.getMaxHealth());
+		p.getFoodData().setFoodLevel(20);
+		p.fallDistance = 0;
+		Vec3 s = spawnOf(role);
+		p.teleportTo(level, s.x, s.y, s.z, Set.of(), role == Role.HERO ? -90f : 90f, 0f, true);
+		if (genre == Genre.WESTERN) {
+			p.getInventory().setItem(0, new ItemStack(Items.BOW));
+			return;
+		}
+		if (role == Role.HERO) {
+			p.getInventory().setItem(0, new ItemStack(Items.STONE_SWORD));
+			p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, MobEffectInstance.INFINITE_DURATION, 0, false, false));
+		} else {
+			p.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+			p.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.ZOMBIE_HEAD));
+			p.addEffect(new MobEffectInstance(MobEffects.SPEED, MobEffectInstance.INFINITE_DURATION, 0, false, false));
+		}
+	}
+
+	private <T extends Mob> T spawn(EntityType<T> type, Vec3 at) {
+		T m = type.spawn(level, net.minecraft.core.BlockPos.containing(at), EntitySpawnReason.EVENT);
+		if (m != null) {
+			m.addTag(TAG);
+			m.setPersistenceRequired();
+			mobs.add(m);
+		}
+		return m;
+	}
+
+	private void spawnFoe() {
+		if (genre == Genre.HORROR) {
+			foe = spawn(EntityTypes.ZOMBIE, Arena.spawnB());
+			if (foe != null) {
+				foe.setCustomName(Component.literal("Монстр"));
+				foe.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0.3);
+			}
+		} else {
+			foe = spawn(EntityTypes.SKELETON, Arena.spawnB());
+			if (foe != null) {
+				foe.setCustomName(Component.literal("Бандит"));
+				foe.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.CARVED_PUMPKIN)); // маска: днём скелет не горит
+				foe.setNoAi(true); // не стреляет до колокола
+			}
+		}
+	}
+
+	/** Брат убитого днём животного: большой, злой и идёт к ближайшему игроку. */
+	private void spawnGiant() {
+		EntityType<?> type = journal.animals.get(level.getRandom().nextInt(journal.animals.size()));
+		if (type.create(level, EntitySpawnReason.EVENT) instanceof Mob m) {
+			Vec3 at = Arena.middle();
+			m.snapTo(at.x, at.y, at.z, 0f, 0f);
+			m.getAttribute(Attributes.SCALE).setBaseValue(3.5);
+			m.getAttribute(Attributes.MAX_HEALTH).setBaseValue(60);
+			m.setHealth(60f);
+			m.setCustomName(Component.literal("Брат-великан: ").append(type.getDescription()));
+			m.addTag(TAG + "_giant");
+			m.setPersistenceRequired();
+			level.addFreshEntity(m);
+			mobs.add(m);
+			say("Брат убитого животного пришёл отомстить!");
+		}
+	}
+
+	// ---------- события от игры ----------
+
+	/** Возвращает false, если смерть надо отменить. */
+	public boolean allowDeath(LivingEntity e) {
+		if (e instanceof ServerPlayer p && players.contains(p)) {
+			p.setHealth(p.getMaxHealth()); // смерть не настоящая
+			deaths.add(p);
+			return false;
+		}
+		if (e == foe) {
+			foeRespawn = genre == Genre.HORROR ? 100 : -1;
+			if (genre == Genre.WESTERN) {
+				deaths.add(null); // null = умер соперник-моб
+			}
+		}
+		return true;
+	}
+
+	/** Можно ли нанести урон. В вестерне бьют только стрелы и только после колокола. */
+	public boolean allowDamage(LivingEntity e, DamageSource source) {
+		boolean ours = e instanceof ServerPlayer p && players.contains(p) || e == foe;
+		if (!ours || genre != Genre.WESTERN) {
+			return true;
+		}
+		return phase == Phase.FIGHT && source.is(DamageTypeTags.IS_PROJECTILE);
+	}
+
+	public boolean has(ServerPlayer p) {
+		return players.contains(p);
+	}
+
+	// ---------- ход сна ----------
+
+	public void tick() {
+		if (finished) {
+			return;
+		}
+		tick++;
+		for (ServerPlayer p : players) {
+			if (p.getY() < Arena.CENTER.getY() - 3) { // упал в пропасть
+				p.setHealth(p.getMaxHealth());
+				deaths.add(p);
+			}
+		}
+		if (tick % 10 == 0) {
+			giantsAttack();
+			clearStrangers();
+		}
+		if (tick % 40 == 0) {
+			for (ServerPlayer p : players) {
+				if (journal.peepers.contains(p.getUUID())) {
+					p.addEffect(new MobEffectInstance(MobEffects.GLOWING, 100, 0, false, false)); // сундук-свидетель
+				}
+			}
+		}
+		if (genre == Genre.HORROR) {
+			tickHorror();
+		} else {
+			tickWestern();
+		}
+		if (!finished && tick >= limit) {
+			endByTime();
+		}
+	}
+
+	private void giantsAttack() {
+		for (Mob m : mobs) {
+			if (m.isRemoved() || !m.entityTags().contains(TAG + "_giant")) {
+				continue;
+			}
+			ServerPlayer target = nearest(m);
+			if (target == null) {
+				continue;
+			}
+			m.getNavigation().moveTo(target, 1.3);
+			double reach = m.getBbWidth() / 2 + 2.5;
+			if (m.distanceToSqr(target) < reach * reach) {
+				target.hurtServer(level, level.damageSources().mobAttack(m), 6f);
+			}
+		}
+	}
+
+	private ServerPlayer nearest(Mob m) {
+		ServerPlayer best = null;
+		for (ServerPlayer p : players) {
+			if (best == null || m.distanceToSqr(p) < m.distanceToSqr(best)) {
+				best = p;
+			}
+		}
+		return best;
+	}
+
+	/** Выгоняем из арены чужих монстров, которые сами заспавнились в темноте. */
+	private void clearStrangers() {
+		for (Monster m : level.getEntitiesOfClass(Monster.class, Arena.box())) {
+			if (!m.entityTags().contains(TAG)) {
+				m.discard();
+			}
+		}
+	}
+
+	private void tickHorror() {
+		for (ServerPlayer p : deaths) {
+			if (p == null) {
+				continue;
+			}
+			if (roleOf(p) == Role.HERO) {
+				finish(Role.VILLAIN, "Героя поймали");
+				return;
+			}
+			Vec3 s = Arena.spawnB(); // злодей не умирает насовсем: вернём на место
+			p.teleportTo(level, s.x, s.y, s.z, Set.of(), 90f, 0f, true);
+		}
+		deaths.clear();
+		if (foeRespawn > 0 && --foeRespawn == 0) {
+			spawnFoe();
+		}
+	}
+
+	private void tickWestern() {
+		phaseTick++;
+		switch (phase) {
+			case COUNTDOWN -> {
+				deaths.clear();
+				if (phaseTick == 1) {
+					overlay("Раунд " + round + ". Ждите колокол...");
+				}
+				if (phaseTick >= bellAt) {
+					ring();
+				}
+			}
+			case FIGHT -> {
+				if (!deaths.isEmpty()) {
+					ServerPlayer dead = deaths.iterator().next(); // null — умер соперник-моб
+					roundWon(dead == null ? Role.HERO : roleOf(dead) == Role.HERO ? Role.VILLAIN : Role.HERO);
+				}
+			}
+			case PAUSE -> {
+				deaths.clear();
+				if (phaseTick >= 60) {
+					nextRound();
+				}
+			}
+		}
+	}
+
+	private void ring() {
+		phase = Phase.FIGHT;
+		phaseTick = 0;
+		Vec3 m = Arena.middle();
+		level.playSound(null, m.x, m.y, m.z, SoundEvents.BELL_BLOCK, SoundSource.PLAYERS, 5f, 1f);
+		for (ServerPlayer p : players) {
+			p.getInventory().add(new ItemStack(Items.ARROW, 6));
+		}
+		if (foe != null) {
+			foe.setNoAi(false);
+		}
+		overlay("ЗВОН! Огонь!");
+	}
+
+	private void roundWon(Role r) {
+		if (r == Role.HERO) {
+			heroWins++;
+		} else {
+			villainWins++;
+		}
+		phase = Phase.PAUSE;
+		phaseTick = 0;
+		deaths.clear();
+		say("Раунд " + round + " берёт " + r.ru + ". Счёт " + heroWins + ":" + villainWins);
+		if (heroWins >= WINS_NEEDED || villainWins >= WINS_NEEDED) {
+			finish(r, "Дуэль окончена");
+		}
+	}
+
+	private void nextRound() {
+		round++;
+		phase = Phase.COUNTDOWN;
+		phaseTick = 0;
+		bellAt = 60 + level.getRandom().nextInt(80);
+		for (int i = 0; i < players.size(); i++) {
+			prepare(players.get(i), i == 0 ? Role.HERO : Role.VILLAIN);
+		}
+		if (players.size() == 1) {
+			if (foe != null) {
+				foe.discard();
+			}
+			spawnFoe();
+		}
+	}
+
+	private void endByTime() {
+		if (genre == Genre.HORROR) {
+			finish(Role.HERO, "Герой дожил до рассвета");
+		} else if (heroWins != villainWins) {
+			finish(heroWins > villainWins ? Role.HERO : Role.VILLAIN, "Время вышло, побеждает ведущий по счёту");
+		} else {
+			finish(null, "Время вышло, ничья");
+		}
+	}
+
+	private void finish(Role w, String why) {
+		finished = true;
+		winner = w;
+		say(why + ". " + (w == null ? "Победителя нет." : "Победил " + w.ru + "."));
+	}
+
+	/** Игрок вышел из игры или сон прерван: все, кто онлайн, возвращаются. */
+	public void abort() {
+		if (!finished) {
+			finished = true;
+			winner = null;
+		}
+	}
+
+	/** Убирает мобов, возвращает игроков и чистит арену. false — кого-то вернуть не вышло, арену не трогаем. */
+	public boolean cleanup() {
+		for (Mob m : mobs) {
+			m.discard();
+		}
+		boolean ok = true;
+		for (ServerPlayer p : players) {
+			if (!p.hasDisconnected() && !Snapshot.restore(p)) {
+				ok = Snapshot.exists(p) ? false : ok; // false только если снимок есть, но не прочитался
+			}
+		}
+		if (ok) {
+			Arena.clear(level);
+		}
+		return ok;
+	}
+
+	public String status() {
+		int left = (limit - tick) / 20;
+		String s = genre.ru + ", осталось " + left / 60 + ":" + String.format("%02d", left % 60);
+		return genre == Genre.WESTERN ? s + ", счёт " + heroWins + ":" + villainWins : s;
+	}
+
+	private void say(String text) {
+		for (ServerPlayer p : players) {
+			p.sendSystemMessage(Component.literal(text));
+		}
+	}
+
+	private void overlay(String text) {
+		for (ServerPlayer p : players) {
+			p.sendOverlayMessage(Component.literal(text));
+		}
+	}
+}
