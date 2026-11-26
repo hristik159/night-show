@@ -454,6 +454,26 @@ public class NightShowGameTest {
 	}
 
 	@GameTest
+	public void monstersGrowStrongerByNight(GameTestHelper h) throws IOException {
+		reset(h);
+		String[] expected = {"Zombie", "Zombie", "Vindicator", "WitherSkeleton", "Zombie", "Ravager"};
+		for (int night = 0; night < 6; night++) {
+			ServerPlayer p = player(h);
+			Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.HORROR, List.of(p), new Journal(), true, night);
+			var foe = d.mobs().get(0);
+			h.assertTrue(foe.getClass().getSimpleName().equals(expected[night]), "ночь " + (night + 1) + ": монстр " + expected[night] + ", а не " + foe.getClass().getSimpleName());
+			h.assertTrue(foe.getMaxHealth() >= 40 + 12 * night - 0.1f || foe.getMaxHealth() >= 120f, "здоровье растёт");
+			for (int i = 0; i < 700; i++) {
+				d.tick(); // умения (телепорт, призыв, проклятие) не должны ломать сон
+			}
+			d.abort();
+			d.cleanup();
+			bye(h, p);
+		}
+		h.succeed();
+	}
+
+	@GameTest
 	public void journalRecordsAnimalKill(GameTestHelper h) {
 		reset(h);
 		Journal j = Journal.demo("animal", java.util.UUID.randomUUID());

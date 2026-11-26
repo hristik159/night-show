@@ -23,10 +23,11 @@ public final class Commands {
 
 		LiteralArgumentBuilder<CommandSourceStack> test = net.minecraft.commands.Commands.literal("test");
 		for (Dream.Genre g : Dream.Genre.values()) {
-			test.then(net.minecraft.commands.Commands.literal(g.name().toLowerCase()).executes(c -> {
-				ServerPlayer p = c.getSource().getPlayerOrException();
-				return result(c.getSource(), Game.test(c.getSource().getServer(), p, g, new Journal()), "Пробный сон: " + g.ru + ". Вместо друга будет моб.");
-			}));
+			// /nightshow test <жанр> [ночь 1-6]: чем больше номер ночи, тем сильнее монстр
+			test.then(net.minecraft.commands.Commands.literal(g.name().toLowerCase())
+				.executes(c -> runTest(c.getSource(), g, 1))
+				.then(net.minecraft.commands.Commands.argument("night", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 6))
+					.executes(c -> runTest(c.getSource(), g, com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(c, "night")))));
 		}
 		root.then(test);
 
@@ -34,11 +35,16 @@ public final class Commands {
 		for (String s : Journal.SCENES) {
 			scene.then(net.minecraft.commands.Commands.literal(s).executes(c -> {
 				ServerPlayer p = c.getSource().getPlayerOrException();
-				return result(c.getSource(), Game.test(c.getSource().getServer(), p, Dream.Genre.HORROR, Journal.demo(s, p.getUUID())), "Пробная сцена «" + s + "» (хоррор).");
+				return result(c.getSource(), Game.test(c.getSource().getServer(), p, Dream.Genre.HORROR, Journal.demo(s, p.getUUID()), 0), "Пробная сцена «" + s + "» (хоррор).");
 			}));
 		}
 		root.then(scene);
 		d.register(root);
+	}
+
+	private static int runTest(CommandSourceStack src, Dream.Genre g, int night) throws CommandSyntaxException {
+		ServerPlayer p = src.getPlayerOrException();
+		return result(src, Game.test(src.getServer(), p, g, new Journal(), night - 1), "Пробный сон: " + g.ru + ", ночь " + night + ". Вместо друга будет моб.");
 	}
 
 	private static int result(CommandSourceStack src, String error, String ok) {

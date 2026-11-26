@@ -113,12 +113,12 @@ public final class Game {
 	}
 
 	/** Пробный сон для одного игрока, без цикла, наград и кошмаров. */
-	public static String test(MinecraftServer server, ServerPlayer player, Dream.Genre genre, Journal journal) {
+	public static String test(MinecraftServer server, ServerPlayer player, Dream.Genre genre, Journal journal, int night) {
 		if (phase != Phase.OFF) {
 			return "Сначала остановите сеанс: /nightshow stop";
 		}
 		testRun = true;
-		return launch(server, genre, List.of(player), journal);
+		return launch(server, genre, List.of(player), journal, night);
 	}
 
 	public static String status() {
@@ -165,7 +165,7 @@ public final class Game {
 		if (online.size() == 2 && night % 2 == 1) { // герой и злодей меняются каждую ночь
 			online = List.of(online.get(1), online.get(0));
 		}
-		String err = launch(server, night >= FINAL_NIGHT ? Dream.Genre.FINALE : direct(Journal.TODAY, night), online, Journal.TODAY);
+		String err = launch(server, night >= FINAL_NIGHT ? Dream.Genre.FINALE : direct(Journal.TODAY, night), online, Journal.TODAY, night);
 		if (err != null) {
 			for (ServerPlayer p : online) {
 				p.sendSystemMessage(Component.literal(err));
@@ -174,9 +174,9 @@ public final class Game {
 		}
 	}
 
-	private static String launch(MinecraftServer server, Dream.Genre genre, List<ServerPlayer> players, Journal journal) {
+	private static String launch(MinecraftServer server, Dream.Genre genre, List<ServerPlayer> players, Journal journal, int night) {
 		try {
-			dream = Dream.start(server, genre, players, journal, testRun);
+			dream = Dream.start(server, genre, players, journal, testRun, night);
 		} catch (IOException e) {
 			NightShow.LOGGER.error("Не удалось сохранить игроков перед сном", e);
 			testRun = false;

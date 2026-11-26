@@ -22,6 +22,7 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.item.ItemStack;
@@ -74,18 +75,22 @@ public final class Dream {
 	private final MinecraftServer server;
 	private final ServerLevel level;
 	private final Journal journal;
+	private final int night; // номер ночи с нуля: чем больше, тем сильнее враги
 	private final List<Mob> mobs = new ArrayList<>();
 	private final Set<ServerPlayer> deaths = new HashSet<>();
 	private Mob foe; // соперник вместо второго игрока
 	private int foeRespawn = -1;
 	private int deathCount;
+	private boolean blink, summon; // умения монстра
+	private int aura; // 1 — иссушение, 2 — замедление
 	private boolean bossDead;
 	// вестерн
 	private enum Phase { COUNTDOWN, FIGHT, PAUSE }
 	private Phase phase = Phase.COUNTDOWN;
 	private int phaseTick, bellAt, round = 1, heroWins, villainWins;
 
-	private Dream(MinecraftServer server, Genre genre, List<ServerPlayer> players, Journal journal, boolean test) {
+	private Dream(MinecraftServer server, Genre genre, List<ServerPlayer> players, Journal journal, boolean test, int night) {
+		this.night = night;
 		this.server = server;
 		this.level = server.overworld();
 		this.genre = genre;
@@ -100,6 +105,11 @@ public final class Dream {
 	 * @param players первый — герой, второй (необязательно) — злодей
 	 */
 	public static Dream start(MinecraftServer server, Genre genre, List<ServerPlayer> players, Journal journal, boolean test) throws IOException {
+		return start(server, genre, players, journal, test, 0);
+	}
+
+	/** @param night номер ночи с нуля: от него зависят сила и умения монстра */
+	public static Dream start(MinecraftServer server, Genre genre, List<ServerPlayer> players, Journal journal, boolean test, int night) throws IOException {
 		try {
 			for (ServerPlayer p : players) {
 				Snapshot.save(p);
@@ -110,7 +120,7 @@ public final class Dream {
 			}
 			throw e;
 		}
-		Dream d = new Dream(server, genre, players, journal, test);
+		Dream d = new Dream(server, genre, players, journal, test, night);
 		d.setup();
 		return d;
 	}
@@ -199,16 +209,79 @@ public final class Dream {
 			foe.getAttribute(Attributes.SCALE).setBaseValue(2.5);
 			foe.getAttribute(Attributes.MAX_HEALTH).setBaseValue(200);
 			foe.setHealth(200f);
+			blink = true;
+			summon = true;
+		}
+	}
+
+	private static final String[] NAMES = {"Монстр", "Невидимка", "Палач", "Проклятый", "Призыватель", "Тьма"};
+
+	private static void attr(Mob m, net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> a, double v) {
+		AttributeInstance i = m.getAttribute(a);
+		if (i != null) {
+			i.setBaseValue(v);
+		}
+	}
+
+	/** Монстр ночи: у каждой из шести ночей свой, дальше по кругу, но сильнее. */
+	private void spawnMonster() {
+		int k = night % 6;
+		EntityType<? extends Mob> type = switch (k) {
+			case 2 -> EntityTypes.VINDICATOR;
+			case 3 -> EntityTypes.WITHER_SKELETON;
+			case 5 -> EntityTypes.RAVAGER;
+			default -> EntityTypes.ZOMBIE;
+		};
+		foe = spawn(type, Arena.spawnB());
+		if (foe == null) {
+			return;
+		}
+		foe.setCustomName(Component.literal(NAMES[k]));
+		attr(foe, Attributes.MAX_HEALTH, Math.min(120, 40 + 12 * night));
+		foe.setHealth(foe.getMaxHealth());
+		AttributeInstance dmg = foe.getAttribute(Attributes.ATTACK_DAMAGE);
+		if (dmg != null) {
+			dmg.setBaseValue(Math.max(dmg.getBaseValue(), 5 + night));
+		}
+		if (type == EntityTypes.ZOMBIE) {
+			attr(foe, Attributes.MOVEMENT_SPEED, 0.3);
+		}
+		if (k >= 1) {
+			foe.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+		}
+		blink = k == 1 || k == 3 || k == 5;
+		summon = k == 4;
+		aura = k == 3 ? 1 : k == 4 ? 2 : 0;
+		if (k == 1) {
+			foe.addEffect(new MobEffectInstance(MobEffects.INVISIBILITY, MobEffectInstance.INFINITE_DURATION, 0, false, false));
+		}
+	}
+
+	/** Умения монстра: телепорт к игроку, призыв помощников, проклятие вблизи. */
+	private void tickFoe() {
+		ServerPlayer t = nearest(foe);
+		if (t == null) {
+			return;
+		}
+		if (blink && tick % 100 == 0) {
+			foe.teleportTo(t.getX() + level.getRandom().nextInt(5) - 2, t.getY(), t.getZ() + level.getRandom().nextInt(5) - 2);
+		}
+		if (summon && tick % 300 == 0 && mobs.stream().filter(Mob::isAlive).count() < 8) {
+			for (int i = 0; i < 2; i++) {
+				Mob helper = spawn(EntityTypes.ZOMBIE, new Vec3(foe.getX() + 2 * i - 1, foe.getY(), foe.getZ() + 2));
+				if (helper != null) {
+					helper.setCustomName(Component.literal("Помощник"));
+				}
+			}
+		}
+		if (aura > 0 && tick % 20 == 0 && foe.distanceToSqr(t) < 12) {
+			t.addEffect(new MobEffectInstance(aura == 1 ? MobEffects.WITHER : MobEffects.SLOWNESS, 60, aura == 1 ? 0 : 1, false, true));
 		}
 	}
 
 	private void spawnFoe() {
-		if (genre == Genre.HORROR) {
-			foe = spawn(EntityTypes.ZOMBIE, Arena.spawnB());
-			if (foe != null) {
-				foe.setCustomName(Component.literal("Монстр"));
-				foe.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0.3);
-			}
+		if (genre != Genre.WESTERN) {
+			spawnMonster();
 		} else {
 			foe = spawn(EntityTypes.SKELETON, Arena.spawnB());
 			if (foe != null) {
@@ -300,6 +373,9 @@ public final class Dream {
 					p.addEffect(new MobEffectInstance(MobEffects.GLOWING, 100, 0, false, false)); // сундук-свидетель
 				}
 			}
+		}
+		if (foe != null && !foe.isRemoved() && genre != Genre.WESTERN) {
+			tickFoe();
 		}
 		switch (genre) {
 			case HORROR -> tickHorror();
