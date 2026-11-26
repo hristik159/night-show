@@ -55,7 +55,7 @@ public final class Snapshot {
 		out.putFloat("Health", p.getHealth());
 		out.putInt("Food", p.getFoodData().getFoodLevel());
 		out.putFloat("Saturation", p.getFoodData().getSaturationLevel());
-		out.putString("Mode", p.gameMode().getSerializedName());
+		out.putString("Mode", p.gameMode.getGameModeForPlayer().getSerializedName());
 		out.putString("Dim", p.level().dimension().identifier().toString());
 		out.putDouble("X", p.getX());
 		out.putDouble("Y", p.getY());

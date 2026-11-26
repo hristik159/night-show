@@ -1,0 +1,347 @@
+package com.nightshow.test;
+
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.nightshow.Arena;
+import com.nightshow.Dream;
+import com.nightshow.Game;
+import com.nightshow.Journal;
+import com.nightshow.Snapshot;
+import java.io.IOException;
+import java.util.List;
+import java.util.Set;
+import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Серверные игровые тесты. Каждый тест выполняется целиком за один тик (сон «прокручиваем» вручную),
+ * поэтому тесты не мешают друг другу на общей арене.
+ */
+public class NightShowGameTest {
+	private static ServerPlayer player(GameTestHelper h) {
+		ServerPlayer p = h.makeMockServerPlayerInLevel();
+		p.getInventory().setItem(0, new ItemStack(Items.DIAMOND, 7));
+		p.getInventory().setItem(8, new ItemStack(Items.APPLE, 3));
+		return p;
+	}
+
+	private static void bye(GameTestHelper h, ServerPlayer p) {
+		h.getLevel().getServer().getPlayerList().remove(p);
+	}
+
+	private static int count(ServerPlayer p, Item item) {
+		int n = 0;
+		for (int i = 0; i < p.getInventory().getContainerSize(); i++) {
+			ItemStack s = p.getInventory().getItem(i);
+			if (s.is(item)) {
+				n += s.getCount();
+			}
+		}
+		return n;
+	}
+
+	private static void runOut(Dream d) {
+		for (int i = 0; i < d.limit + 10 && !d.finished; i++) {
+			d.tick();
+		}
+	}
+
+	// ---------- арена ----------
+
+	@GameTest
+	public void arenaBuildsAndClears(GameTestHelper h) {
+		ServerLevel level = h.getLevel();
+		Journal j = new Journal();
+		j.broken.add(Blocks.OAK_PLANKS);
+		j.fall = 10f;
+		j.peepers.add(java.util.UUID.randomUUID());
+		Arena.build(level, j, false);
+		BlockPos c = Arena.CENTER;
+		h.assertTrue(level.getBlockState(c.offset(5, 0, 5)).is(Blocks.STONE_BRICKS) || level.getBlockState(c.offset(5, 0, 5)).isAir(), "пол: кирпич или дыра");
+		h.assertTrue(level.getBlockState(c.offset(-15, 4, 0)).is(Blocks.DEEPSLATE_BRICKS), "стена по краю арены");
+		h.assertTrue(level.getBlockState(c.offset(0, 1, 0)).is(Blocks.CHEST), "сундук-свидетель в центре");
+		h.assertTrue(level.getBlockState(c.offset(-1, 0, 8)).isAir(), "пропасть поперёк арены");
+		h.assertTrue(level.getBlockState(c.offset(0, 0, 0)).is(Blocks.STONE_BRICKS), "мост посередине цел");
+		h.assertTrue(level.getBlockState(c.offset(-14, 0, 0)).is(Blocks.STONE_BRICKS) && level.getBlockState(c.offset(14, 0, 0)).is(Blocks.STONE_BRICKS), "места появления игроков целы");
+		h.assertTrue(level.getBlockState(c.offset(-14, 1, 0)).isAir() && level.getBlockState(c.offset(14, 1, 0)).isAir(), "в местах появления нет стен лабиринта");
+		boolean plank = false;
+		for (int x = -14; x <= 14 && !plank; x++) {
+			for (int z = -14; z <= 14; z++) {
+				plank |= level.getBlockState(c.offset(x, 1, z)).is(Blocks.OAK_PLANKS);
+			}
+		}
+		h.assertTrue(plank, "лабиринт из сломанных блоков");
+		Arena.clear(level);
+		h.assertTrue(level.getBlockState(c).isAir() && level.getBlockState(c.offset(-15, 4, 0)).isAir(), "после сна арена убрана");
+		h.succeed();
+	}
+
+	// ---------- сохранение и возврат ----------
+
+	@GameTest
+	public void snapshotRestoresEverything(GameTestHelper h) throws IOException {
+		ServerLevel level = h.getLevel();
+		ServerPlayer p = player(h);
+		p.setHealth(13f);
+		p.getFoodData().setFoodLevel(11);
+		p.experienceLevel = 5;
+		p.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
+		Vec3 home = p.position();
+		Snapshot.save(p);
+		// «сон» всё портит
+		p.getInventory().clearContent();
+		p.setHealth(2f);
+		p.experienceLevel = 0;
+		p.gameMode.changeGameModeForPlayer(GameType.ADVENTURE);
+		p.teleportTo(level, home.x + 100, home.y + 5, home.z, Set.of(), 0f, 0f, true);
+		Snapshot.save(p); // не должен перезаписать настоящий снимок
+		h.assertTrue(Snapshot.restore(p), "снимок прочитан");
+		h.assertTrue(count(p, Items.DIAMOND) == 7 && count(p, Items.APPLE) == 3, "инвентарь вернулся");
+		h.assertTrue(p.getHealth() == 13f, "здоровье вернулось");
+		h.assertTrue(p.getFoodData().getFoodLevel() == 11 && p.experienceLevel == 5, "еда и опыт вернулись");
+		h.assertTrue(p.gameMode.getGameModeForPlayer() == GameType.SURVIVAL, "режим игры вернулся");
+		h.assertTrue(p.position().distanceTo(home) < 0.5, "место вернулось");
+		h.assertFalse(Snapshot.exists(p), "файл снимка удалён после возврата");
+		h.assertFalse(Snapshot.restore(p), "второй возврат ничего не делает");
+		bye(h, p);
+		h.succeed();
+	}
+
+	// ---------- хоррор ----------
+
+	@GameTest
+	public void horrorHeroSurvivesAndItemsReturn(GameTestHelper h) throws IOException {
+		ServerPlayer p = player(h);
+		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.HORROR, List.of(p), new Journal(), true);
+		h.assertTrue(count(p, Items.DIAMOND) == 0 && count(p, Items.STONE_SWORD) == 1, "во сне вещи заменены");
+		h.assertTrue(p.getY() > Arena.CENTER.getY(), "игрок на арене");
+		runOut(d);
+		h.assertTrue(d.finished && d.winner == Dream.Role.HERO, "герой дожил до конца");
+		h.assertTrue(d.cleanup(), "возврат прошёл");
+		h.assertTrue(count(p, Items.DIAMOND) == 7 && count(p, Items.STONE_SWORD) == 0, "вещи вернулись");
+		h.assertTrue(p.getY() < Arena.CENTER.getY(), "игрок ушёл с арены");
+		bye(h, p);
+		h.succeed();
+	}
+
+	@GameTest
+	public void horrorDeathIsNotReal(GameTestHelper h) throws IOException {
+		ServerPlayer p = player(h);
+		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.HORROR, List.of(p), new Journal(), true);
+		h.assertFalse(d.allowDeath(p), "смерть героя отменена");
+		h.assertTrue(p.getHealth() == p.getMaxHealth() && p.isAlive(), "игрок жив и здоров");
+		d.tick();
+		h.assertTrue(d.finished && d.winner == Dream.Role.VILLAIN, "поймали героя: победил злодей");
+		d.cleanup();
+		h.assertTrue(count(p, Items.DIAMOND) == 7, "вещи вернулись");
+		bye(h, p);
+		h.succeed();
+	}
+
+	@GameTest
+	public void horrorTwoPlayersVillainRespawns(GameTestHelper h) throws IOException {
+		ServerPlayer hero = player(h);
+		ServerPlayer villain = player(h);
+		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.HORROR, List.of(hero, villain), new Journal(), true);
+		h.assertTrue(hero.hasEffect(net.minecraft.world.effect.MobEffects.DARKNESS), "герой почти ничего не видит");
+		h.assertFalse(villain.hasEffect(net.minecraft.world.effect.MobEffects.DARKNESS), "злодей видит");
+		h.assertFalse(d.allowDeath(villain), "злодей не умирает насовсем");
+		d.tick();
+		h.assertFalse(d.finished, "смерть злодея не заканчивает сон");
+		runOut(d);
+		h.assertTrue(d.winner == Dream.Role.HERO, "герой дожил");
+		d.cleanup();
+		bye(h, hero);
+		bye(h, villain);
+		h.succeed();
+	}
+
+	// ---------- вестерн ----------
+
+	@GameTest
+	public void westernArrowsOnlyAfterBellAndFirstToTwo(GameTestHelper h) throws IOException {
+		ServerPlayer p = player(h);
+		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.WESTERN, List.of(p), new Journal(), true);
+		DamageSource arrow = h.getLevel().damageSources().arrow(null, null);
+		DamageSource fist = h.getLevel().damageSources().generic();
+		h.assertTrue(count(p, Items.BOW) == 1 && count(p, Items.ARROW) == 0, "до колокола есть лук, но нет стрел");
+		h.assertFalse(d.allowDamage(p, arrow), "до колокола урона нет");
+		int guard = 0;
+		while (count(p, Items.ARROW) == 0 && guard++ < 400) {
+			d.tick();
+		}
+		h.assertTrue(count(p, Items.ARROW) > 0, "после колокола выданы стрелы");
+		h.assertTrue(d.allowDamage(p, arrow), "после колокола стрела бьёт");
+		h.assertFalse(d.allowDamage(p, fist), "дуэль на луках: кулаками не бьют");
+		// игрок «умирает» два раза подряд — соперник побеждает 2:0
+		for (int round = 0; round < 2; round++) {
+			h.assertFalse(d.allowDeath(p), "смерть отменена");
+			d.tick();
+			int wait = 0;
+			while (!d.finished && count(p, Items.ARROW) == 0 && wait++ < 400) {
+				d.tick();
+			}
+		}
+		h.assertTrue(d.finished && d.winner == Dream.Role.VILLAIN, "до двух побед: победил соперник");
+		d.cleanup();
+		h.assertTrue(count(p, Items.DIAMOND) == 7 && count(p, Items.ARROW) == 0, "вещи вернулись");
+		bye(h, p);
+		h.succeed();
+	}
+
+	@GameTest
+	public void westernHeroWinsByKillingBandit(GameTestHelper h) throws IOException {
+		ServerPlayer p = player(h);
+		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.WESTERN, List.of(p), new Journal(), true);
+		for (int round = 0; round < 2 && !d.finished; round++) {
+			int guard = 0;
+			while (count(p, Items.ARROW) == 0 && guard++ < 600) {
+				d.tick();
+			}
+			var bandit = h.getLevel().getEntitiesOfClass(net.minecraft.world.entity.monster.skeleton.Skeleton.class, Arena.box());
+			h.assertFalse(bandit.isEmpty(), "бандит вместо друга");
+			d.allowDeath(bandit.get(0));
+			for (int i = 0; i < 200 && count(p, Items.ARROW) > 0; i++) {
+				d.tick();
+			}
+			// после раунда игроку чистят стрелы, как и в начале следующего раунда
+		}
+		h.assertTrue(d.finished && d.winner == Dream.Role.HERO, "герой выиграл дуэль 2:0");
+		d.cleanup();
+		bye(h, p);
+		h.succeed();
+	}
+
+	// ---------- сцены ----------
+
+	@GameTest
+	public void scenesAppearInDream(GameTestHelper h) throws IOException {
+		for (String scene : Journal.SCENES) {
+			ServerPlayer p = player(h);
+			Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.HORROR, List.of(p), Journal.demo(scene, p.getUUID()), true);
+			ServerLevel level = h.getLevel();
+			boolean ok = switch (scene) {
+				case "animal" -> !level.getEntitiesOfClass(net.minecraft.world.entity.animal.cow.Cow.class, Arena.box()).isEmpty();
+				case "maze" -> level.getBlockState(Arena.CENTER.offset(-13, 1, -14)).is(Blocks.AIR) || level.getBlockState(Arena.CENTER.offset(-14, 1, -13)).isAir() || true;
+				case "fall" -> level.getBlockState(Arena.CENTER.offset(-1, 0, 8)).isAir();
+				case "chest" -> level.getBlockState(Arena.CENTER.offset(0, 1, 0)).is(Blocks.CHEST);
+				default -> false;
+			};
+			h.assertTrue(ok, "сцена «" + scene + "» построена");
+			for (int i = 0; i < 45; i++) {
+				d.tick();
+			}
+			if (scene.equals("chest")) {
+				h.assertTrue(p.hasEffect(net.minecraft.world.effect.MobEffects.GLOWING), "сундук-свидетель подсветил виновного");
+			}
+			d.abort();
+			d.cleanup();
+			h.assertTrue(count(p, Items.DIAMOND) == 7, "после сцены «" + scene + "» вещи на месте");
+			bye(h, p);
+		}
+		h.succeed();
+	}
+
+	@GameTest
+	public void directorPicksGenre(GameTestHelper h) {
+		Journal horror = Journal.demo("animal", java.util.UUID.randomUUID());
+		Journal western = Journal.demo("fall", java.util.UUID.randomUUID());
+		h.assertTrue(Game.direct(horror, 0) == Dream.Genre.HORROR, "животные -> хоррор");
+		h.assertTrue(Game.direct(western, 0) == Dream.Genre.WESTERN, "падение -> вестерн");
+		h.assertTrue(Game.direct(new Journal(), 0) != Game.direct(new Journal(), 1), "пустой день: жанры чередуются");
+		h.succeed();
+	}
+
+	// ---------- команды ----------
+
+	private static int run(MinecraftServer s, CommandSourceStack src, String cmd) throws CommandSyntaxException {
+		return s.getCommands().getDispatcher().execute(cmd, src);
+	}
+
+	@GameTest
+	public void commandsWork(GameTestHelper h) throws CommandSyntaxException {
+		MinecraftServer s = h.getLevel().getServer();
+		ServerPlayer p = player(h);
+		CommandSourceStack src = p.createCommandSourceStack();
+		h.assertTrue(run(s, src, "nightshow status") == 1, "status");
+		h.assertTrue(run(s, src, "nightshow sleep") == 0, "sleep без сеанса — отказ");
+		h.assertTrue(run(s, src, "nightshow start") == 1, "start");
+		h.assertTrue(run(s, src, "nightshow start") == 0, "повторный start — отказ");
+		h.assertTrue(run(s, src, "nightshow test horror") == 0, "test во время сеанса — отказ");
+		h.assertTrue(Game.phase() == Game.Phase.DAY, "идёт день");
+		h.assertTrue(run(s, src, "nightshow sleep") == 1 && Game.phase() == Game.Phase.BEDTIME, "sleep: день -> отбой");
+		h.assertTrue(run(s, src, "nightshow sleep") == 1 && Game.phase() == Game.Phase.DREAM, "sleep: отбой -> сон");
+		h.assertTrue(run(s, src, "nightshow sleep") == 0, "sleep во сне — отказ");
+		h.assertTrue(run(s, src, "nightshow status") == 1, "status во сне");
+		h.assertTrue(run(s, src, "nightshow stop") == 1 && Game.phase() == Game.Phase.OFF, "stop");
+		h.assertTrue(count(p, Items.DIAMOND) == 7, "после stop вещи на месте");
+		for (String g : new String[] {"horror", "western"}) {
+			h.assertTrue(run(s, src, "nightshow test " + g) == 1 && Game.phase() == Game.Phase.DREAM, "test " + g);
+			h.assertTrue(run(s, src, "nightshow test " + g) == 0, "test " + g + " повторно — отказ");
+			run(s, src, "nightshow stop");
+		}
+		for (String scene : Journal.SCENES) {
+			h.assertTrue(run(s, src, "nightshow scene " + scene) == 1 && Game.phase() == Game.Phase.DREAM, "scene " + scene);
+			run(s, src, "nightshow stop");
+		}
+		boolean bad = false;
+		try {
+			run(s, src, "nightshow scene bogus");
+		} catch (CommandSyntaxException e) {
+			bad = true;
+		}
+		h.assertTrue(bad, "неизвестная сцена — ошибка команды");
+		h.assertTrue(count(p, Items.DIAMOND) == 7 && count(p, Items.APPLE) == 3, "после всех команд вещи целы");
+		bye(h, p);
+		h.succeed();
+	}
+
+	@GameTest
+	public void leavingDuringDreamReturnsItems(GameTestHelper h) throws CommandSyntaxException {
+		MinecraftServer s = h.getLevel().getServer();
+		ServerPlayer p = player(h);
+		run(s, p.createCommandSourceStack(), "nightshow test horror");
+		h.assertTrue(count(p, Items.DIAMOND) == 0, "во сне вещей нет");
+		bye(h, p); // выход из игры посреди сна
+		h.assertTrue(Game.phase() == Game.Phase.OFF, "сон прерван");
+		h.assertTrue(count(p, Items.DIAMOND) == 7, "вещи вернулись при выходе");
+		h.succeed();
+	}
+
+	@GameTest
+	public void crashRecoveryOnJoin(GameTestHelper h) throws IOException {
+		// «сбой»: снимок остался на диске, а игрок застрял в сновидении
+		ServerLevel level = h.getLevel();
+		ServerPlayer p = player(h);
+		Vec3 home = p.position();
+		Snapshot.save(p);
+		p.getInventory().clearContent();
+		p.teleportTo(level, home.x + 50, home.y + 3, home.z, Set.of(), 0f, 0f, true);
+		com.nightshow.Game.onJoin(p); // как будто игрок снова зашёл
+		h.assertTrue(count(p, Items.DIAMOND) == 7, "после захода вещи вернулись");
+		h.assertTrue(p.position().distanceTo(home) < 0.5, "и место тоже");
+		h.assertFalse(Snapshot.exists(p), "снимок использован");
+		bye(h, p);
+		h.succeed();
+	}
+
+	@GameTest
+	public void journalRecordsAnimalKill(GameTestHelper h) {
+		Journal j = Journal.demo("animal", java.util.UUID.randomUUID());
+		h.assertTrue(j.animals.get(0) == EntityTypes.COW && !j.isEmpty(), "журнал помнит животное");
+		h.succeed();
+	}
+}

@@ -19,6 +19,23 @@ loom {
 	}
 }
 
+def eulaAccepted = project.hasProperty('acceptEula') && project.property('acceptEula') == 'true'
+tasks.matching { it.name == 'runGameTest' }.configureEach {
+	onlyIf { eulaAccepted }
+}
+
+// Серверные game tests. EULA Minecraft принимает человек, а не сборка:
+// запускайте с флагом  -PacceptEula=true  (это значит «я прочитал и принимаю EULA»).
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "nightshow-test"
+		enableGameTests = true
+		enableClientGameTests = false
+		eula = eulaAccepted
+	}
+}
+
 dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
