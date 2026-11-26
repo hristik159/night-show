@@ -1,0 +1,23 @@
+{
+	"schemaVersion": 1,
+	"id": "nightshow",
+	"version": "${version}",
+	"name": "Ночной сеанс",
+	"description": "Днём вы выживаете, ночью ваш день превращается в фильм.",
+	"authors": ["hristik159"],
+	"contact": {
+		"sources": "https://github.com/hristik159/night-show"
+	},
+	"license": "CC0-1.0",
+	"icon": "assets/nightshow/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["com.nightshow.NightShow"]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
