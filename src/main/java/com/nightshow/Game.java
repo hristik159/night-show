@@ -93,6 +93,7 @@ public final class Game {
 			endDream(server);
 		}
 		discardNightmares(server);
+		Anomalies.clear();
 		bar.removeAllPlayers();
 		Journal.TODAY.recording = false;
 		sleeping.clear();
@@ -138,6 +139,7 @@ public final class Game {
 		sleeping.clear();
 		Journal.TODAY.clear();
 		Journal.TODAY.recording = true;
+		Anomalies.reset(server.overworld().getRandom());
 		time(server, ClockTimeMarkers.DAY);
 		for (ServerPlayer p : teamOnline(server)) {
 			bar.addPlayer(p);
@@ -149,6 +151,7 @@ public final class Game {
 		phase = Phase.BEDTIME;
 		ticks = BED_TICKS;
 		Journal.TODAY.recording = false;
+		Anomalies.clear();
 		discardNightmares(server);
 		time(server, ClockTimeMarkers.NIGHT);
 		for (ServerPlayer p : teamOnline(server)) {
@@ -280,6 +283,7 @@ public final class Game {
 		}
 		switch (phase) {
 			case DAY -> {
+				Anomalies.tick(server, teamOnline(server), ticks);
 				if (--ticks <= 0) {
 					beginBedtime(server);
 				} else {

@@ -474,6 +474,26 @@ public class NightShowGameTest {
 	}
 
 	@GameTest
+	public void everyAnomalyWorks(GameTestHelper h) throws CommandSyntaxException {
+		reset(h);
+		ServerPlayer p = player(h);
+		List<ServerPlayer> ps = List.of(p);
+		for (String name : com.nightshow.Anomalies.NAMES) {
+			h.assertTrue(com.nightshow.Anomalies.trigger(ps, name), "аномалия " + name);
+		}
+		h.assertFalse(com.nightshow.Anomalies.trigger(ps, "bogus"), "неизвестная аномалия отвергнута");
+		h.assertTrue(p.hasEffect(net.minecraft.world.effect.MobEffects.SLOW_FALLING), "лунная гравитация подействовала");
+		h.assertTrue(p.hasEffect(net.minecraft.world.effect.MobEffects.SPEED) && p.hasEffect(net.minecraft.world.effect.MobEffects.DARKNESS), "скорость и туман подействовали");
+		com.nightshow.Anomalies.clear();
+		CommandSourceStack src = p.createCommandSourceStack();
+		MinecraftServer s = h.getLevel().getServer();
+		h.assertTrue(run(s, src, "nightshow anomaly") == 1 && run(s, src, "nightshow anomaly rain") == 1, "команда anomaly");
+		com.nightshow.Anomalies.clear();
+		bye(h, p);
+		h.succeed();
+	}
+
+	@GameTest
 	public void journalRecordsAnimalKill(GameTestHelper h) {
 		reset(h);
 		Journal j = Journal.demo("animal", java.util.UUID.randomUUID());

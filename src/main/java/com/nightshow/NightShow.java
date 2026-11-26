@@ -19,6 +19,7 @@ public class NightShow implements ModInitializer {
 	public void onInitialize() {
 		net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry.clientboundPlay().register(HudPayload.TYPE, HudPayload.CODEC);
 		Journal.register();
+		Anomalies.register();
 		CommandRegistrationCallback.EVENT.register((dispatcher, ctx, selection) -> Commands.register(dispatcher));
 		ServerTickEvents.END_SERVER_TICK.register(Game::tick);
 		ServerLifecycleEvents.SERVER_STOPPING.register(Game::stop); // выключение сервера: вернуть всех из сна

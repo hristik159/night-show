@@ -39,7 +39,20 @@ public final class Commands {
 			}));
 		}
 		root.then(scene);
+
+		// /nightshow anomaly [star|gravity|trader|fog|rain|chicken|speed]: показать аномалию сейчас
+		LiteralArgumentBuilder<CommandSourceStack> anomaly = net.minecraft.commands.Commands.literal("anomaly");
+		anomaly.executes(c -> anomaly(c.getSource(), Anomalies.NAMES.get(c.getSource().getServer().overworld().getRandom().nextInt(Anomalies.NAMES.size()))));
+		for (String n : Anomalies.NAMES) {
+			anomaly.then(net.minecraft.commands.Commands.literal(n).executes(c -> anomaly(c.getSource(), n)));
+		}
+		root.then(anomaly);
 		d.register(root);
+	}
+
+	private static int anomaly(CommandSourceStack src, String name) {
+		boolean ok = Anomalies.trigger(src.getServer().getPlayerList().getPlayers(), name);
+		return result(src, ok ? null : "Нет игроков для аномалии.", "Аномалия «" + name + "» запущена.");
 	}
 
 	private static int runTest(CommandSourceStack src, Dream.Genre g, int night) throws CommandSyntaxException {
