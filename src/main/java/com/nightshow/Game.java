@@ -306,22 +306,31 @@ public final class Game {
 		}
 	}
 
-	/** Строка-подсказка над панелью предметов, раз в секунду. */
+	/** HUD раз в секунду: панель, если у игрока стоит мод, иначе строка над панелью предметов. */
 	private static void hud(MinecraftServer server) {
 		switch (phase) {
 			case DAY, BEDTIME -> {
-				String ru = phase == Phase.DAY ? "День, до отбоя " : "Отбой! Ложитесь спать, " ;
-				String to = night >= FINAL_NIGHT ? " | сегодня финал" : " | ночей до финала: " + (FINAL_NIGHT - night);
+				String title = "Ночь " + (night + 1) + ": " + (phase == Phase.DAY ? "день" : "отбой, ложитесь спать!");
+				String detail = (phase == Phase.DAY ? "до отбоя " : "сон начнётся через ") + mmss(ticks) + (night >= FINAL_NIGHT ? " | сегодня финал" : " | до финала ночей: " + (FINAL_NIGHT - night));
 				for (ServerPlayer p : teamOnline(server)) {
-					p.sendOverlayMessage(Component.literal("Ночь " + (night + 1) + " | " + ru + mmss(ticks) + to));
+					show(p, title, detail, ticks / 20, (phase == Phase.DAY ? DAY_TICKS : BED_TICKS) / 20);
 				}
 			}
 			case DREAM -> {
 				for (ServerPlayer p : dream.players) {
-					p.sendOverlayMessage(Component.literal(dream.hud(p)));
+					String[] parts = dream.hud(p).split(" [|] ", 2);
+					show(p, "Сон: " + parts[0], parts.length > 1 ? parts[1] : "", Math.max(0, dream.limit - dream.tick) / 20, dream.limit / 20);
 				}
 			}
 			default -> { }
+		}
+	}
+
+	private static void show(ServerPlayer p, String title, String detail, int left, int total) {
+		if (net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(p, HudPayload.TYPE)) {
+			net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.send(p, new HudPayload(title, detail, left, total));
+		} else {
+			p.sendOverlayMessage(Component.literal(title + " | " + detail));
 		}
 	}
 

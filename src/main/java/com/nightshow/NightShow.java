@@ -17,6 +17,7 @@ public class NightShow implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
+		net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry.clientboundPlay().register(HudPayload.TYPE, HudPayload.CODEC);
 		Journal.register();
 		CommandRegistrationCallback.EVENT.register((dispatcher, ctx, selection) -> Commands.register(dispatcher));
 		ServerTickEvents.END_SERVER_TICK.register(Game::tick);

@@ -12,7 +12,8 @@
 	"icon": "assets/nightshow/icon.png",
 	"environment": "*",
 	"entrypoints": {
-		"main": ["com.nightshow.NightShow"]
+		"main": ["com.nightshow.NightShow"],
+		"client": ["com.nightshow.client.NightShowClient"]
 	},
 	"depends": {
 		"fabricloader": ">=0.20.1",
