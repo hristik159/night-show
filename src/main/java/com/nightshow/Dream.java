@@ -38,7 +38,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class Dream {
 	public enum Genre {
-		HORROR("Хоррор"), WESTERN("Вестерн");
+		HORROR("Хоррор"), WESTERN("Вестерн"), FINALE("Финал");
 
 		public final String ru;
 
@@ -61,6 +61,7 @@ public final class Dream {
 	static final int HORROR_TICKS = 4200; // 3,5 минуты
 	static final int WESTERN_TICKS = 4800; // 4 минуты
 	static final int WINS_NEEDED = 2;
+	static final int MAX_DEATHS = 6; // в финале столько смертей на всех, и босс побеждает
 
 	public final Genre genre;
 	public final List<ServerPlayer> players;
@@ -77,6 +78,8 @@ public final class Dream {
 	private final Set<ServerPlayer> deaths = new HashSet<>();
 	private Mob foe; // соперник вместо второго игрока
 	private int foeRespawn = -1;
+	private int deathCount;
+	private boolean bossDead;
 	// вестерн
 	private enum Phase { COUNTDOWN, FIGHT, PAUSE }
 	private Phase phase = Phase.COUNTDOWN;
@@ -113,12 +116,14 @@ public final class Dream {
 	}
 
 	private void setup() {
-		time(genre == Genre.HORROR ? ClockTimeMarkers.MIDNIGHT : ClockTimeMarkers.NOON);
+		time(genre == Genre.WESTERN ? ClockTimeMarkers.NOON : ClockTimeMarkers.MIDNIGHT);
 		Arena.build(level, journal, genre == Genre.WESTERN);
 		for (int i = 0; i < players.size(); i++) {
 			prepare(players.get(i), i == 0 ? Role.HERO : Role.VILLAIN);
 		}
-		if (players.size() == 1) {
+		if (genre == Genre.FINALE) {
+			spawnBoss();
+		} else if (players.size() == 1) {
 			spawnFoe();
 		}
 		if (!journal.animals.isEmpty()) {
@@ -127,6 +132,8 @@ public final class Dream {
 		if (genre == Genre.WESTERN) {
 			bellAt = 60 + level.getRandom().nextInt(80);
 			say("Вестерн. Дуэль на луках до двух побед. Стрелы выдадут после колокола!");
+		} else if (genre == Genre.FINALE) {
+			say("ФИНАЛ! Вы вместе против Хозяина Энда. Победите его, пока вас не одолели.");
 		} else {
 			say("Хоррор. Герой почти ничего не видит и должен продержаться " + limit / 1200.0 + " мин.");
 		}
@@ -152,10 +159,16 @@ public final class Dream {
 		p.setHealth(p.getMaxHealth());
 		p.getFoodData().setFoodLevel(20);
 		p.fallDistance = 0;
-		Vec3 s = spawnOf(role);
+		Vec3 s = genre == Genre.FINALE ? spawnOf(Role.HERO) : spawnOf(role); // в финале все вместе
 		p.teleportTo(level, s.x, s.y, s.z, Set.of(), role == Role.HERO ? -90f : 90f, 0f, true);
 		if (genre == Genre.WESTERN) {
 			p.getInventory().setItem(0, new ItemStack(Items.BOW));
+			return;
+		}
+		if (genre == Genre.FINALE) {
+			p.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+			p.getInventory().setItem(1, new ItemStack(Items.BOW));
+			p.getInventory().setItem(2, new ItemStack(Items.ARROW, 32));
 			return;
 		}
 		if (role == Role.HERO) {
@@ -176,6 +189,17 @@ public final class Dream {
 			mobs.add(m);
 		}
 		return m;
+	}
+
+	/** Хозяин Энда: гигантский эндермен. Настоящий дракон вне Энда не держится на арене. */
+	private void spawnBoss() {
+		foe = spawn(EntityTypes.ENDERMAN, Arena.middle());
+		if (foe != null) {
+			foe.setCustomName(Component.literal("Хозяин Энда"));
+			foe.getAttribute(Attributes.SCALE).setBaseValue(2.5);
+			foe.getAttribute(Attributes.MAX_HEALTH).setBaseValue(200);
+			foe.setHealth(200f);
+		}
 	}
 
 	private void spawnFoe() {
@@ -221,6 +245,10 @@ public final class Dream {
 			p.setHealth(p.getMaxHealth()); // смерть не настоящая
 			deaths.add(p);
 			return false;
+		}
+		if (e == foe && genre == Genre.FINALE) {
+			bossDead = true;
+			return true;
 		}
 		if (e == foe) {
 			foeRespawn = genre == Genre.HORROR ? 100 : -1;
@@ -273,10 +301,10 @@ public final class Dream {
 				}
 			}
 		}
-		if (genre == Genre.HORROR) {
-			tickHorror();
-		} else {
-			tickWestern();
+		switch (genre) {
+			case HORROR -> tickHorror();
+			case WESTERN -> tickWestern();
+			case FINALE -> tickFinale();
 		}
 		if (!finished && tick >= limit) {
 			endByTime();
@@ -334,6 +362,31 @@ public final class Dream {
 		deaths.clear();
 		if (foeRespawn > 0 && --foeRespawn == 0) {
 			spawnFoe();
+		}
+	}
+
+	private void tickFinale() {
+		for (ServerPlayer p : deaths) {
+			if (p != null) {
+				deathCount++;
+				Vec3 s = Arena.spawnA();
+				p.teleportTo(level, s.x, s.y, s.z, Set.of(), -90f, 0f, true);
+			}
+		}
+		deaths.clear();
+		if (bossDead) {
+			finish(Role.HERO, "Хозяин Энда повержен");
+		} else if (deathCount >= MAX_DEATHS) {
+			finish(Role.VILLAIN, "Хозяин Энда оказался сильнее");
+		} else if (foe != null && !foe.isRemoved() && tick % 10 == 0) {
+			Vec3 m = Arena.middle(); // эндермен телепортируется: не даём ему уйти с арены
+			if (foe.getY() < Arena.CENTER.getY() - 3 || foe.distanceToSqr(m.x, m.y, m.z) > 400) {
+				foe.teleportTo(m.x, m.y, m.z);
+			}
+			ServerPlayer t = nearest(foe);
+			if (t != null) {
+				foe.setTarget(t);
+			}
 		}
 	}
 
@@ -410,7 +463,9 @@ public final class Dream {
 	}
 
 	private void endByTime() {
-		if (genre == Genre.HORROR) {
+		if (genre == Genre.FINALE) {
+			finish(Role.VILLAIN, "Время вышло, Хозяин Энда выстоял");
+		} else if (genre == Genre.HORROR) {
 			finish(Role.HERO, "Герой дожил до рассвета");
 		} else if (heroWins != villainWins) {
 			finish(heroWins > villainWins ? Role.HERO : Role.VILLAIN, "Время вышло, побеждает ведущий по счёту");
@@ -448,6 +503,17 @@ public final class Dream {
 			Arena.clear(level);
 		}
 		return ok;
+	}
+
+	/** Строка над панелью предметов для игрока. */
+	public String hud(ServerPlayer p) {
+		int left = Math.max(0, limit - tick) / 20;
+		String t = genre.ru + " | " + (genre == Genre.FINALE ? "вы вместе" : roleOf(p).ru) + " | " + left / 60 + ":" + String.format("%02d", left % 60);
+		return switch (genre) {
+			case WESTERN -> t + " | раунд " + round + " | счёт " + heroWins + ":" + villainWins + " | " + (phase == Phase.FIGHT ? "ОГОНЬ!" : "ждите колокол");
+			case FINALE -> t + " | смертей " + deathCount + "/" + MAX_DEATHS;
+			default -> t;
+		};
 	}
 
 	public String status() {

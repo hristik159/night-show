@@ -403,6 +403,57 @@ public class NightShowGameTest {
 	}
 
 	@GameTest
+	public void finaleBossWinAndLose(GameTestHelper h) throws IOException {
+		reset(h);
+		ServerPlayer p = player(h);
+		Dream d = Dream.start(h.getLevel().getServer(), Dream.Genre.FINALE, List.of(p), new Journal(), true);
+		h.assertTrue(d.mobs().stream().anyMatch(m -> m instanceof net.minecraft.world.entity.monster.Enderman), "босс на арене");
+		for (int i = 0; i < 5; i++) {
+			d.allowDeath(p);
+			d.tick();
+		}
+		h.assertFalse(d.finished, "5 смертей из 6: бой продолжается");
+		d.allowDeath(p);
+		d.tick();
+		h.assertTrue(d.finished && d.winner == Dream.Role.VILLAIN, "6 смертей: победил босс");
+		d.cleanup();
+		Dream d2 = Dream.start(h.getLevel().getServer(), Dream.Genre.FINALE, List.of(p), new Journal(), true);
+		var boss = d2.mobs().stream().filter(m -> m instanceof net.minecraft.world.entity.monster.Enderman).findFirst().get();
+		d2.allowDeath(boss);
+		d2.tick();
+		h.assertTrue(d2.finished && d2.winner == Dream.Role.HERO, "босс убит: победа");
+		d2.cleanup();
+		h.assertTrue(count(p, Items.DIAMOND) == 7, "вещи вернулись");
+		bye(h, p);
+		h.succeed();
+	}
+
+	@GameTest
+	public void fourthNightIsFinale(GameTestHelper h) {
+		reset(h);
+		MinecraftServer s = h.getLevel().getServer();
+		ServerPlayer p = player(h);
+		Game.start(s);
+		for (int night = 0; night < Game.FINAL_NIGHT; night++) {
+			Game.sleepNow(s);
+			Game.sleepNow(s);
+			h.assertTrue(Game.dream().genre != Dream.Genre.FINALE, "ночь " + night + " ещё не финал");
+			Game.dream().abort();
+			Game.tick(s);
+		}
+		Game.sleepNow(s);
+		Game.sleepNow(s);
+		h.assertTrue(Game.dream().genre == Dream.Genre.FINALE, "четвёртый сон — финал");
+		var boss = Game.dream().mobs().stream().filter(m -> m instanceof net.minecraft.world.entity.monster.Enderman).findFirst().get();
+		Game.dream().allowDeath(boss);
+		Game.tick(s);
+		h.assertTrue(Game.phase() == Game.Phase.OFF, "победа в финале заканчивает сеанс");
+		h.assertTrue(count(p, Items.DRAGON_HEAD) == 1 && count(p, Items.DIAMOND) == 12, "награда за финал и вещи на месте");
+		bye(h, p);
+		h.succeed();
+	}
+
+	@GameTest
 	public void journalRecordsAnimalKill(GameTestHelper h) {
 		reset(h);
 		Journal j = Journal.demo("animal", java.util.UUID.randomUUID());

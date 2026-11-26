@@ -40,6 +40,8 @@ public final class Game {
 	}
 
 	public static final int DAY_TICKS = 5 * 60 * 20;
+	/** После стольких ночей следующий сон — финал. */
+	public static final int FINAL_NIGHT = 3;
 	public static final int BED_TICKS = 60 * 20;
 
 	private static Phase phase = Phase.OFF;
@@ -163,7 +165,7 @@ public final class Game {
 		if (online.size() == 2 && night % 2 == 1) { // герой и злодей меняются каждую ночь
 			online = List.of(online.get(1), online.get(0));
 		}
-		String err = launch(server, direct(Journal.TODAY, night), online, Journal.TODAY);
+		String err = launch(server, night >= FINAL_NIGHT ? Dream.Genre.FINALE : direct(Journal.TODAY, night), online, Journal.TODAY);
 		if (err != null) {
 			for (ServerPlayer p : online) {
 				p.sendSystemMessage(Component.literal(err));
@@ -218,6 +220,10 @@ public final class Game {
 			testRun = false;
 			return;
 		}
+		if (d.genre == Dream.Genre.FINALE) {
+			finale(server, d);
+			return;
+		}
 		night++;
 		time(server, ClockTimeMarkers.DAY);
 		for (ServerPlayer p : d.players) {
@@ -240,11 +246,38 @@ public final class Game {
 		beginDay(server);
 	}
 
+	/** Финал: победа заканчивает сеанс, поражение — день отдыха и новая попытка. */
+	private static void finale(MinecraftServer server, Dream d) {
+		boolean won = d.winner == Dream.Role.HERO;
+		time(server, ClockTimeMarkers.DAY);
+		for (ServerPlayer p : d.players) {
+			if (p.hasDisconnected()) {
+				continue;
+			}
+			if (won) {
+				give(p, new ItemStack(Items.DIAMOND, 5));
+				give(p, new ItemStack(Items.DRAGON_HEAD));
+				give(p, film());
+				p.sendSystemMessage(Component.literal("Финал пройден! Вы победили Хозяина Энда. Сеанс окончен, спасибо за игру!"));
+			} else {
+				p.sendSystemMessage(Component.literal("Хозяин Энда победил. Отдохните день и попробуйте снова."));
+			}
+		}
+		if (won) {
+			stop(server);
+		} else {
+			beginDay(server);
+		}
+	}
+
 	// ---------- каждый тик и события ----------
 
 	public static void tick(MinecraftServer server) {
 		Journal.TODAY.tick();
 		tickNightmares(server);
+		if (server.getTickCount() % 20 == 0) {
+			hud(server);
+		}
 		switch (phase) {
 			case DAY -> {
 				if (--ticks <= 0) {
@@ -267,6 +300,25 @@ public final class Game {
 				bar(dream.limit - dream.tick, dream.limit, dream.status());
 				if (dream.finished) {
 					finishDream(server);
+				}
+			}
+			default -> { }
+		}
+	}
+
+	/** Строка-подсказка над панелью предметов, раз в секунду. */
+	private static void hud(MinecraftServer server) {
+		switch (phase) {
+			case DAY, BEDTIME -> {
+				String ru = phase == Phase.DAY ? "День, до отбоя " : "Отбой! Ложитесь спать, " ;
+				String to = night >= FINAL_NIGHT ? " | сегодня финал" : " | ночей до финала: " + (FINAL_NIGHT - night);
+				for (ServerPlayer p : teamOnline(server)) {
+					p.sendOverlayMessage(Component.literal("Ночь " + (night + 1) + " | " + ru + mmss(ticks) + to));
+				}
+			}
+			case DREAM -> {
+				for (ServerPlayer p : dream.players) {
+					p.sendOverlayMessage(Component.literal(dream.hud(p)));
 				}
 			}
 			default -> { }
