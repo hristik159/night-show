@@ -193,14 +193,19 @@ public final class Game {
 		return null;
 	}
 
-	/** Режиссёр: хоррор, если день был про животных и лабиринты; вестерн, если про падения и чужие сундуки; иначе по очереди. */
+	/** Режиссёр: животные и лабиринты → хоррор или побег, падения и чужие сундуки → вестерн или волны (по очереди); пустой день → все жанры по кругу. */
+	private static final Dream.Genre[] ROTATION = {Dream.Genre.HORROR, Dream.Genre.WESTERN, Dream.Genre.ESCAPE, Dream.Genre.WAVES};
+
 	public static Dream.Genre direct(Journal j, int night) {
 		int horror = j.animals.size() + j.broken.size();
 		int western = (j.hasFall() ? 1 : 0) + j.peepers.size();
-		if (horror != western) {
-			return horror > western ? Dream.Genre.HORROR : Dream.Genre.WESTERN;
+		if (horror > western) {
+			return night % 2 == 0 ? Dream.Genre.HORROR : Dream.Genre.ESCAPE;
 		}
-		return night % 2 == 0 ? Dream.Genre.HORROR : Dream.Genre.WESTERN;
+		if (western > horror) {
+			return night % 2 == 0 ? Dream.Genre.WESTERN : Dream.Genre.WAVES;
+		}
+		return ROTATION[night % ROTATION.length];
 	}
 
 	private static void endDream(MinecraftServer server) {

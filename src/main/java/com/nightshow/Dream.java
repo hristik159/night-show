@@ -30,6 +30,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.clock.ClockTimeMarker;
 import net.minecraft.world.clock.ClockTimeMarkers;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -39,7 +40,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class Dream {
 	public enum Genre {
-		HORROR("Хоррор"), WESTERN("Вестерн"), FINALE("Финал");
+		HORROR("Хоррор"), WESTERN("Вестерн"), ESCAPE("Побег"), WAVES("Волны"), FINALE("Финал");
 
 		public final String ru;
 
@@ -62,6 +63,8 @@ public final class Dream {
 	static final int HORROR_TICKS = 4200; // 3,5 минуты
 	static final int WESTERN_TICKS = 4800; // 4 минуты
 	static final int WINS_NEEDED = 2;
+	static final int KEYS = 5; // ключей для побега
+	static final int WAVES_TOTAL = 3;
 	static final int MAX_DEATHS = 6; // в финале столько смертей на всех, и босс побеждает
 
 	public final Genre genre;
@@ -81,6 +84,8 @@ public final class Dream {
 	private Mob foe; // соперник вместо второго игрока
 	private int foeRespawn = -1;
 	private int deathCount;
+	private int wave;
+	private final List<Mob> waveMobs = new ArrayList<>();
 	private boolean blink, summon; // умения монстра
 	private int aura; // 1 — иссушение, 2 — замедление
 	private boolean bossDead;
@@ -97,7 +102,7 @@ public final class Dream {
 		this.players = List.copyOf(players);
 		this.journal = journal;
 		this.test = test;
-		this.limit = genre == Genre.HORROR ? HORROR_TICKS : WESTERN_TICKS;
+		this.limit = genre == Genre.HORROR || genre == Genre.ESCAPE ? HORROR_TICKS : WESTERN_TICKS;
 	}
 
 	/**
@@ -127,14 +132,17 @@ public final class Dream {
 
 	private void setup() {
 		time(genre == Genre.WESTERN ? ClockTimeMarkers.NOON : ClockTimeMarkers.MIDNIGHT);
-		Arena.build(level, journal, genre == Genre.WESTERN);
+		Arena.build(level, genre == Genre.ESCAPE ? withMaze(journal) : journal, genre == Genre.WESTERN);
 		for (int i = 0; i < players.size(); i++) {
 			prepare(players.get(i), i == 0 ? Role.HERO : Role.VILLAIN);
 		}
 		if (genre == Genre.FINALE) {
 			spawnBoss();
-		} else if (players.size() == 1) {
+		} else if (players.size() == 1 && genre != Genre.WAVES) {
 			spawnFoe();
+		}
+		if (genre == Genre.ESCAPE) {
+			spawnKeys();
 		}
 		if (!journal.animals.isEmpty()) {
 			spawnGiant();
@@ -142,6 +150,10 @@ public final class Dream {
 		if (genre == Genre.WESTERN) {
 			bellAt = 60 + level.getRandom().nextInt(80);
 			say("Вестерн. Дуэль на луках до двух побед. Стрелы выдадут после колокола!");
+		} else if (genre == Genre.ESCAPE) {
+			say("Побег. Герой должен найти в лабиринте " + KEYS + " ключей (светящиеся золотые самородки), пока монстр охотится.");
+		} else if (genre == Genre.WAVES) {
+			say("Волны. Герой должен отбить " + WAVES_TOTAL + " волны монстров.");
 		} else if (genre == Genre.FINALE) {
 			say("ФИНАЛ! Вы вместе против Хозяина Энда. Победите его, пока вас не одолели.");
 		} else {
@@ -179,6 +191,17 @@ public final class Dream {
 			p.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
 			p.getInventory().setItem(1, new ItemStack(Items.BOW));
 			p.getInventory().setItem(2, new ItemStack(Items.ARROW, 32));
+			return;
+		}
+		if (role == Role.HERO && genre == Genre.ESCAPE) {
+			p.getInventory().setItem(0, new ItemStack(Items.WOODEN_SWORD));
+			p.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, MobEffectInstance.INFINITE_DURATION, 0, false, false));
+			return;
+		}
+		if (role == Role.HERO && genre == Genre.WAVES) {
+			p.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+			p.getInventory().setItem(1, new ItemStack(Items.BOW));
+			p.getInventory().setItem(2, new ItemStack(Items.ARROW, 24));
 			return;
 		}
 		if (role == Role.HERO) {
@@ -324,7 +347,7 @@ public final class Dream {
 			return true;
 		}
 		if (e == foe) {
-			foeRespawn = genre == Genre.HORROR ? 100 : -1;
+			foeRespawn = genre == Genre.HORROR || genre == Genre.ESCAPE ? 100 : -1;
 			if (genre == Genre.WESTERN) {
 				deaths.add(null); // null = умер соперник-моб
 			}
@@ -380,6 +403,8 @@ public final class Dream {
 		switch (genre) {
 			case HORROR -> tickHorror();
 			case WESTERN -> tickWestern();
+			case ESCAPE -> tickEscape();
+			case WAVES -> tickWaves();
 			case FINALE -> tickFinale();
 		}
 		if (!finished && tick >= limit) {
@@ -438,6 +463,83 @@ public final class Dream {
 		deaths.clear();
 		if (foeRespawn > 0 && --foeRespawn == 0) {
 			spawnFoe();
+		}
+	}
+
+	private static Journal withMaze(Journal j) {
+		if (!j.broken.isEmpty()) {
+			return j;
+		}
+		Journal c = new Journal(); // без сломанных блоков лабиринта нет, берём обычный мшистый кирпич
+		c.animals.addAll(j.animals);
+		c.peepers.addAll(j.peepers);
+		c.fall = j.fall;
+		c.broken.add(Blocks.MOSSY_STONE_BRICKS);
+		return c;
+	}
+
+	private int keys() {
+		int n = 0;
+		var inv = players.get(0).getInventory();
+		for (int i = 0; i < inv.getContainerSize(); i++) {
+			if (inv.getItem(i).is(Items.GOLD_NUGGET)) {
+				n += inv.getItem(i).getCount();
+			}
+		}
+		return n;
+	}
+
+	/** Ключи лежат в случайных клетках лабиринта, на полу (не над дырой). */
+	private void spawnKeys() {
+		for (int i = 0; i < KEYS; i++) {
+			for (int tries = 0; tries < 30; tries++) {
+				int dx = -14 + 2 * (1 + level.getRandom().nextInt(13)), dz = -14 + 2 * level.getRandom().nextInt(15);
+				if (level.getBlockState(Arena.CENTER.offset(dx, 0, dz)).isAir()) {
+					continue;
+				}
+				ItemStack key = new ItemStack(Items.GOLD_NUGGET);
+				key.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, Component.literal("Ключ"));
+				net.minecraft.world.entity.item.ItemEntity e = new net.minecraft.world.entity.item.ItemEntity(level, Arena.CENTER.getX() + dx + 0.5, Arena.CENTER.getY() + 1, Arena.CENTER.getZ() + dz + 0.5, key);
+				e.setGlowingTag(true);
+				level.addFreshEntity(e);
+				break;
+			}
+		}
+	}
+
+	private void tickEscape() {
+		tickHorror(); // поймали героя — победа злодея; монстр и злодей-игрок как в хорроре
+		if (!finished && keys() >= KEYS) {
+			finish(Role.HERO, "Герой собрал все ключи и сбежал");
+		}
+	}
+
+	private void tickWaves() {
+		tickHorror();
+		if (!finished && tick >= 40 && waveMobs.stream().noneMatch(Mob::isAlive)) {
+			if (wave >= WAVES_TOTAL) {
+				finish(Role.HERO, "Все волны отбиты");
+			} else {
+				spawnWave(++wave);
+			}
+		}
+	}
+
+	private void spawnWave(int w) {
+		overlay("Волна " + w + " из " + WAVES_TOTAL + "!");
+		for (int i = 0; i < 2 + 2 * w; i++) {
+			EntityType<? extends Mob> type = w == 3 && i % 4 == 0 ? EntityTypes.VINDICATOR : w >= 2 && i % 3 == 0 ? EntityTypes.SKELETON : EntityTypes.ZOMBIE;
+			Vec3 b = Arena.spawnB();
+			Mob m = spawn(type, new Vec3(b.x - 2 - level.getRandom().nextInt(6), b.y, b.z + level.getRandom().nextInt(9) - 4));
+			if (m != null) {
+				attr(m, Attributes.MAX_HEALTH, 20 + 4 * night);
+				m.setHealth(m.getMaxHealth());
+				m.setCustomName(Component.literal("Волна " + w));
+				if (type == EntityTypes.SKELETON) {
+					m.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.CARVED_PUMPKIN));
+				}
+				waveMobs.add(m);
+			}
 		}
 	}
 
@@ -541,6 +643,8 @@ public final class Dream {
 	private void endByTime() {
 		if (genre == Genre.FINALE) {
 			finish(Role.VILLAIN, "Время вышло, Хозяин Энда выстоял");
+		} else if (genre == Genre.ESCAPE || genre == Genre.WAVES) {
+			finish(Role.VILLAIN, "Время вышло, герой не справился");
 		} else if (genre == Genre.HORROR) {
 			finish(Role.HERO, "Герой дожил до рассвета");
 		} else if (heroWins != villainWins) {
@@ -587,6 +691,8 @@ public final class Dream {
 		String t = genre.ru + " | " + (genre == Genre.FINALE ? "вы вместе" : roleOf(p).ru) + " | " + left / 60 + ":" + String.format("%02d", left % 60);
 		return switch (genre) {
 			case WESTERN -> t + " | раунд " + round + " | счёт " + heroWins + ":" + villainWins + " | " + (phase == Phase.FIGHT ? "ОГОНЬ!" : "ждите колокол");
+			case ESCAPE -> t + " | ключи " + keys() + "/" + KEYS;
+			case WAVES -> t + " | волна " + wave + "/" + WAVES_TOTAL;
 			case FINALE -> t + " | смертей " + deathCount + "/" + MAX_DEATHS;
 			default -> t;
 		};

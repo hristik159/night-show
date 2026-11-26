@@ -284,7 +284,11 @@ public class NightShowGameTest {
 		Journal western = Journal.demo("fall", java.util.UUID.randomUUID());
 		h.assertTrue(Game.direct(horror, 0) == Dream.Genre.HORROR, "животные -> хоррор");
 		h.assertTrue(Game.direct(western, 0) == Dream.Genre.WESTERN, "падение -> вестерн");
-		h.assertTrue(Game.direct(new Journal(), 0) != Game.direct(new Journal(), 1), "пустой день: жанры чередуются");
+		java.util.Set<Dream.Genre> seen = new java.util.HashSet<>();
+		for (int n = 0; n < 4; n++) {
+			seen.add(Game.direct(new Journal(), n));
+		}
+		h.assertTrue(seen.size() == 4, "пустой день: за четыре ночи все четыре жанра");
 		h.succeed();
 	}
 
@@ -489,6 +493,46 @@ public class NightShowGameTest {
 		MinecraftServer s = h.getLevel().getServer();
 		h.assertTrue(run(s, src, "nightshow anomaly") == 1 && run(s, src, "nightshow anomaly rain") == 1, "команда anomaly");
 		com.nightshow.Anomalies.clear();
+		bye(h, p);
+		h.succeed();
+	}
+
+	@GameTest
+	public void escapeAndWavesGenres(GameTestHelper h) throws IOException {
+		reset(h);
+		MinecraftServer s = h.getLevel().getServer();
+		ServerPlayer p = player(h);
+		// Побег: пять ключей = победа героя, смерть = победа монстра
+		Dream d = Dream.start(s, Dream.Genre.ESCAPE, List.of(p), new Journal(), true);
+		h.assertTrue(d.mobs().size() >= 1, "в побеге охотится монстр");
+		h.assertTrue(d.hud(p).contains("ключи 0/5"), "HUD показывает ключи");
+		p.getInventory().add(new ItemStack(Items.GOLD_NUGGET, 5));
+		d.tick();
+		h.assertTrue(d.finished && d.winner == Dream.Role.HERO, "ключи собраны: герой сбежал");
+		d.cleanup();
+		Dream d2 = Dream.start(s, Dream.Genre.ESCAPE, List.of(p), new Journal(), true);
+		d2.allowDeath(p);
+		d2.tick();
+		h.assertTrue(d2.finished && d2.winner == Dream.Role.VILLAIN, "героя поймали в побеге");
+		d2.cleanup();
+		// Волны: три волны отбиты = победа героя
+		Dream d3 = Dream.start(s, Dream.Genre.WAVES, List.of(p), new Journal(), true);
+		int spawned = 0;
+		for (int i = 0; i < 300 && !d3.finished; i++) {
+			d3.tick();
+			spawned = Math.max(spawned, d3.mobs().size());
+			for (var m : d3.mobs()) {
+				m.discard(); // «убиваем» всю волну
+			}
+		}
+		h.assertTrue(spawned >= 4 && d3.finished && d3.winner == Dream.Role.HERO, "три волны отбиты: победа");
+		d3.cleanup();
+		Dream d4 = Dream.start(s, Dream.Genre.WAVES, List.of(p), new Journal(), true);
+		d4.allowDeath(p);
+		d4.tick();
+		h.assertTrue(d4.finished && d4.winner == Dream.Role.VILLAIN, "героя убили в волнах");
+		d4.cleanup();
+		h.assertTrue(count(p, Items.DIAMOND) == 7, "вещи на месте");
 		bye(h, p);
 		h.succeed();
 	}
